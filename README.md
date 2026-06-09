@@ -1,6 +1,33 @@
 
 ![R36S Input Demo](doc/Console.jpg)
 
+> ## espN64 remote control (fork)
+>
+> This crate has been extended into a **network controller for [espN64](../)** — it
+> connects over Wi-Fi to an ESP32 plugged into an N64, streams R36S input to drive the
+> game, and uploads ROMs/saves from the handheld's filesystem. The original input-demo
+> tutorial below is preserved for reference.
+>
+> **Build:** `cargo build --release --features sdl --bin pokedex`.
+> For the ARM64 Linux/R36S Docker build, install `libsdl2-dev`, `libsdl2-image-dev`,
+> and `pkg-config` in the build container before running Cargo.
+>
+> **Use:** enter the ESP32 address (D-pad octets, **A** to connect) → play. Hold
+> **SELECT** for the menu (**X** = browse ROMs, **Y** = browse saves, **START** =
+> quit). Quit any time with **SELECT + START**.
+>
+> **Save auto-sync:** when you save inside the game on the N64, the app pulls the save
+> to `/roms/gb/n64/<game>.srm` so you can resume it in the R36S's own Game Boy emulator.
+>
+> **Pokédex UI:** a red-Pokédex theme that shows the inserted cartridge's artwork on the
+> screen. Place `red.png` / `blue.png` / `yellow.png` next to the binary; they're rendered
+> as colored half-block cells in the terminal.
+>
+> Full docs: `docs/remote-control/` in the espN64 repo
+> ([R36S client](../docs/remote-control/r36s-client.md),
+> [Wi-Fi provisioning](../docs/remote-control/wifi-provisioning.md),
+> [input protocol](../docs/remote-control/input-protocol.md)).
+
 # Intro
 
 A few months ago, I bought a portable R36S console. While I do enjoy some old-school emulated games, I mainly bought it with the intention of “hacking” it, and last weekend I decided to actually get my hands dirty: I wrote a simple program in Rust that reads the states of the buttons and joysticks and displays them on the screen. I did this because I wanted to practice a bit of cross-compiling in Rust — a technique in which I develop software on one platform but compile it to generate a binary that will run on another.
@@ -161,4 +188,3 @@ Once you have accessed the console, move the files to the indicated directories 
 ### 8 – Conclusion
 
 After doing this, your console should display the PORTS option in the initial menu, with the “game” ```R36S_INPUT_DEMO```.
-

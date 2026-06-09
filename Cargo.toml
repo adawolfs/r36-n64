@@ -9,6 +9,22 @@ repository = "https://github.com/luizferreira-io/r36s-input-demo"
 keywords = ["joystick", "gamepad", "r36s", "tui", "input"]
 
 [dependencies]
-ratatui = "0.29"
-crossterm = "0.28"
 libc = "0.2"
+# WebSocket client for the ESP32 input channel. No TLS features: the link is plain
+# ws:// on the LAN, so this stays pure-Rust and cross-compiles cleanly to
+# aarch64-unknown-linux-musl with +crt-static. HTTP uploads are hand-rolled over
+# std::net (see src/net.rs) to avoid pulling any TLS stack.
+tungstenite = "0.21"
+# SDL2 graphical UI (change: r36s-sdl-ui). Built for the device as
+# aarch64-unknown-linux-gnu, dynamically linked against ArkOS's SDL2 (KMSDRM).
+# `use-pkgconfig` lets the crate find SDL2 via pkg-config (brew on macOS, apt on Linux).
+# `image` enables SDL2_image PNG textures; text uses the embedded bitmap font in gfx.rs.
+sdl2 = { version = "0.38", default-features = false, features = ["use-pkgconfig", "image"] }
+
+[features]
+sdl = []
+
+# Alternate binary name for launchers that already expect `pokedex`.
+[[bin]]
+name = "pokedex"
+path = "src/bin/pokedex.rs"

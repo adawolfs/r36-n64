@@ -1,87 +1,105 @@
-mod joystick;
-mod tui;
+//! SDL2 Pokédex UI for the espN64 R36S remote-control app.
 
-use crossterm::{
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
-use ratatui::{backend::CrosstermBackend, Terminal};
-use std::io::{self, stdout};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use joystick::{JoystickReader, JoystickState};
-use tui::render_tui;
+use sdl2::event::Event;
+use sdl2::keyboard::Keycode;
 
-const JOYSTICK_DEVICE: &str = "/dev/input/js0";
+mod app;
+mod config;
+mod gfx;
+mod input_map;
+mod input_state;
+mod net;
+mod save_metadata;
+mod sdl_input;
+mod theme;
+mod ui;
 
-fn main() -> io::Result<()> {
-    // Initialize terminal
-    let mut terminal = setup_terminal()?;
-    
-    // Open joystick device
-    let mut joystick = match JoystickReader::open(JOYSTICK_DEVICE) {
-        Ok(js) => js,
-        Err(e) => {
-            cleanup_terminal(&mut terminal)?;
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Failed to open {}: {}", JOYSTICK_DEVICE, e),
-            ));
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("[pokedex] fatal: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn log_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("pokedex.log")))
+        .unwrap_or_else(|| PathBuf::from("pokedex.log"))
+}
+
+fn log_line(s: &str) {
+    eprintln!("[pokedex] {s}");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
+        let _ = writeln!(f, "{s}");
+    }
+}
+
+fn run() -> Result<(), String> {
+    let _ = std::fs::write(log_path(), "");
+    let mut gfx = gfx::Gfx::new("espN64 Pokédex")?;
+    let size = gfx.size();
+    let (display_w, display_h) = gfx.display_size();
+    log_line(&format!(
+        "display: {display_w}x{display_h}; window: {}x{}",
+        size.0, size.1
+    ));
+
+    let controller_subsystem = gfx.game_controller_subsystem()?;
+    let joystick_subsystem = gfx.joystick_subsystem()?;
+    let mut input = sdl_input::SdlInput::open(&controller_subsystem, &joystick_subsystem)?;
+    log_line(&format!(
+        "controllers: {}; joysticks: {}",
+        input.controller_count(),
+        input.joystick_count()
+    ));
+
+    let texture_creator = gfx.texture_creator();
+    let mut texture_cache = gfx::TextureCache::new();
+    let mut app = app::App::new();
+
+    'main: loop {
+        for event in gfx.event_pump().poll_iter() {
+            input.apply_event(&event);
+            match event {
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    ..
+                } => break 'main,
+                _ => {}
+            }
         }
-    };
 
-    // Joystick state
-    let mut state = JoystickState::new();
-    let mut running = true;
-
-    // Main loop
-    while running {
-        // Process joystick events
-        process_joystick_events(&mut joystick, &mut state)?;
-
-        // Render TUI
-        terminal.draw(|frame| render_tui(frame, &state))?;
-
-        // Check exit combo (SELECT + START)
-        if state.is_exit_combo_pressed() {
-            running = false;
+        let edges = input.edges();
+        if let app::Signal::Quit = app.update(input.state(), &edges) {
+            break 'main;
         }
+
+        let palette = theme::sdl::PALETTE;
+        gfx.clear(palette.shell_red);
+        ui::render(
+            gfx.canvas(),
+            &texture_creator,
+            &mut texture_cache,
+            size,
+            &app,
+            input.state(),
+        )?;
+        gfx.present();
+        input.finish_frame();
+        std::thread::sleep(Duration::from_millis(8));
     }
 
-    // Clean up terminal
-    cleanup_terminal(&mut terminal)?;
+    app.shutdown();
+    texture_cache.clear();
     Ok(())
 }
-
-/// Sets up terminal for TUI mode
-fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<std::io::Stdout>>> {
-    let mut stdout = stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    enable_raw_mode()?;
-
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-    terminal.clear()?;
-
-    Ok(terminal)
-}
-
-/// Restores terminal to normal state
-fn cleanup_terminal(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> io::Result<()> {
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    Ok(())
-}
-
-/// Processes all pending joystick events
-fn process_joystick_events(
-    joystick: &mut JoystickReader,
-    state: &mut JoystickState,
-) -> io::Result<()> {
-    while let Some(event) = joystick.read_event()? {
-        state.update(&event);
-    }
-
-    Ok(())
-}
-

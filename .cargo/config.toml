@@ -1,4 +1,17 @@
+# Terminal binary (legacy): pure-Rust static musl, no C deps.
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# SDL2 Pokédex binary: glibc, dynamically linked against the device's SDL2.
+# Requires the aarch64 cross toolchain + arm64 SDL2 dev libs, e.g. on Ubuntu:
+#   sudo dpkg --add-architecture arm64
+#   sudo apt install gcc-aarch64-linux-gnu \
+#        libsdl2-dev:arm64 libsdl2-image-dev:arm64 libsdl2-ttf-dev:arm64
+#   rustup target add aarch64-unknown-linux-gnu
+# Build: cargo build --release --features sdl --bin pokedex \
+#        --target aarch64-unknown-linux-gnu
+# (Fallback: build natively on the device with libsdl2-dev installed.)
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
 
