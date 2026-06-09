@@ -1,9 +1,9 @@
 //! SDL2 rendering wrapper, primitives, bitmap text, and PNG texture cache.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use sdl2::image::{InitFlag, Sdl2ImageContext};
+use sdl2::image::{InitFlag, LoadTexture, Sdl2ImageContext};
 use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::render::{Canvas, Texture, TextureCreator};
@@ -109,9 +109,65 @@ impl<'tc> TextureCache<'tc> {
         }
     }
 
+    /// Loads (and caches) a PNG texture by path. Errors propagate so callers can fall
+    /// back to a placeholder when a sprite file is missing.
+    pub fn load(
+        &mut self,
+        creator: &'tc TextureCreator<WindowContext>,
+        path: impl AsRef<Path>,
+    ) -> Result<&Texture<'tc>, String> {
+        let path = path.as_ref().to_path_buf();
+        if !self.textures.contains_key(&path) {
+            let tex = creator.load_texture(&path)?;
+            self.textures.insert(path.clone(), tex);
+        }
+        self.textures
+            .get(&path)
+            .ok_or_else(|| "texture cache miss".to_string())
+    }
+
     pub fn clear(&mut self) {
         self.textures.clear();
     }
+}
+
+/// Resolves a runtime asset relative path against the binary dir, the cwd, and the
+/// ArkOS install dir, returning the first that exists (else the bare path).
+pub fn asset_path(file: &str) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(file));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(file));
+    }
+    candidates.push(PathBuf::from("/roms/ports/r36s_input_demo").join(file));
+    candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from(file))
+}
+
+/// Draws the top square frame of a (possibly multi-frame) sprite sheet, scaled to fit
+/// `area` and centered. Front sprites are `W x (W*frames)`, so the top `W x W` is the
+/// base pic.
+pub fn draw_texture_top_square(
+    canvas: &mut Canvas<Window>,
+    texture: &Texture<'_>,
+    area: Rect,
+) -> Result<(), String> {
+    let q = texture.query();
+    if q.width == 0 || area.width() == 0 || area.height() == 0 {
+        return Ok(());
+    }
+    let side = q.width.min(q.height);
+    let src = Rect::new(0, 0, side, side);
+    let d = area.width().min(area.height());
+    let x = area.x() + (area.width() as i32 - d as i32) / 2;
+    let y = area.y() + (area.height() as i32 - d as i32) / 2;
+    canvas.copy(texture, src, Rect::new(x, y, d, d))
 }
 
 pub fn fill_rect(canvas: &mut Canvas<Window>, rect: Rect, color: Color) -> Result<(), String> {
@@ -452,6 +508,7 @@ fn glyph(ch: char) -> [u8; 7] {
         '+' => [0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0],
         '>' => [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
         '<' => [0x01, 0x02, 0x04, 0x08, 0x04, 0x02, 0x01],
+        '^' => [0x04, 0x0A, 0x11, 0, 0, 0, 0],
         '/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
         '_' => [0, 0, 0, 0, 0, 0, 0x1F],
         ' ' => [0, 0, 0, 0, 0, 0, 0],

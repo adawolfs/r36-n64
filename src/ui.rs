@@ -7,10 +7,11 @@ use sdl2::rect::Rect;
 use sdl2::render::{Canvas, TextureCreator};
 use sdl2::video::{Window, WindowContext};
 
-use crate::app::{App, BrowseKind, Screen};
+use crate::app::{App, BrowseKind, MenuView, Screen, ACTION_MENU_LABELS};
 use crate::gfx::{self, PokedexFrame, TextureCache};
 use crate::input_state::JoystickState;
-use crate::save_metadata::{SaveMetadata, SaveStatus};
+use crate::menu_ui::{self, ListRow};
+use crate::save_metadata::{PartyMember, SaveMetadata, SaveStatus};
 use crate::theme;
 
 pub fn render<'tc>(
@@ -58,15 +59,21 @@ fn render_address(
     app: &App,
 ) -> Result<(), String> {
     let palette = theme::sdl::PALETTE;
-    let mut x = frame.screen_inner.x() + frame.unit;
-    let mut y = frame.screen_inner.y() + frame.unit;
-    // Row advances ~138*scale px ("000.000.000.000:00000" with gaps); keep it in the screen.
-    let octet_max = frame.screen_inner.width() as i32 - frame.unit * 2;
-    let scale = (frame.unit / 6).max(1).min((octet_max / 138).max(1));
-    draw_screen_title(canvas, frame, "LINK TARGET")?;
-    y += frame.unit * 2;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, "LINK TARGET")?;
+    let body = menu_ui::draw_footer(
+        canvas,
+        &palette,
+        metrics,
+        content,
+        "DPAD FIELD/VALUE  L/R +/-10  A LINK",
+    )?;
+    let mut x = body.x();
+    let y = body.y() + metrics.gap;
+    let max_w = body.width() as i32;
+    let scale = gfx::fit_scale("000.000.000.000:65535", metrics.text_scale, max_w);
 
-    // A field is drawn highlighted when selected; returns the new x after the text.
     let draw_field =
         |canvas: &mut Canvas<Window>, x: i32, text: &str, selected: bool| -> Result<i32, String> {
             if selected {
@@ -98,27 +105,58 @@ fn render_address(
     let port_text = format!("{}", app.port);
     draw_field(canvas, x, &port_text, app.octet_sel == 4)?;
 
-    y += frame.unit * 2;
-    draw_line(canvas, frame, y, "DPAD FIELD  UP/DOWN VALUE")?;
-    y += frame.unit;
-    draw_line(canvas, frame, y, "L/R JUMP 10  A LINK")?;
-    y += frame.unit;
-    draw_line(canvas, frame, y, "STATUS READY FOR N64")?;
+    let status_y = y + metrics.row_h * 2;
+    menu_ui::draw_fit(
+        canvas,
+        &palette,
+        body.x(),
+        status_y,
+        metrics.text_scale,
+        "READY FOR N64",
+        body.width() as i32,
+        palette.screen_fg,
+    )?;
     Ok(())
 }
 
 fn render_playing<'tc>(
     canvas: &mut Canvas<Window>,
-    _creator: &'tc TextureCreator<WindowContext>,
-    _textures: &mut TextureCache<'tc>,
+    creator: &'tc TextureCreator<WindowContext>,
+    textures: &mut TextureCache<'tc>,
     frame: &PokedexFrame,
     app: &App,
     _state: &JoystickState,
 ) -> Result<(), String> {
     let palette = theme::sdl::PALETTE;
-    let pad = (frame.unit / 2).max(5);
-    let gap = (frame.unit / 3).max(4);
-    let screen = inset(frame.screen_inner, pad);
+    let metrics = menu_ui::Metrics::from_frame(frame);
+
+    // A full-screen Pokemon submenu takes over the play screen when open.
+    match app.menu_view {
+        MenuView::Party => return render_party_view(canvas, creator, textures, frame, app),
+        MenuView::Boxes => {
+            return render_placeholder_view(
+                canvas,
+                frame,
+                "BOXES",
+                "PC BOXES - READ ONLY",
+                "BOX DATA NOT YET PARSED",
+            )
+        }
+        MenuView::Item => {
+            return render_placeholder_view(
+                canvas,
+                frame,
+                "ITEM",
+                "ITEM POCKETS - READ ONLY",
+                "ITEM DATA NOT YET PARSED",
+            )
+        }
+        MenuView::Trainer => return render_trainer_view(canvas, frame, app),
+        MenuView::Options => return render_options_view(canvas, frame),
+        MenuView::ExitConfirm | MenuView::None => {}
+    }
+    let screen = metrics.screen_area(frame);
+    let gap = metrics.gap;
     let usable_h = screen.height() as i32;
     let game_h = (usable_h * 30 / 100).max(frame.unit * 3);
     let save_h = (usable_h * 31 / 100).max(frame.unit * 4);
@@ -138,15 +176,15 @@ fn render_playing<'tc>(
         party_h as u32,
     );
 
-    let game_content = draw_lcd_panel(canvas, game_panel, "GAME")?;
+    let game_content = menu_ui::draw_window(canvas, &palette, metrics, game_panel, "GAME")?;
     let title = active_game_title(app);
     let meta = app.save_metadata();
-    let title_scale = (frame.unit / 5).max(1).min(2);
-    draw_scrolled_text(
+    menu_ui::draw_marquee(
         canvas,
+        &palette,
         game_content.x(),
         game_content.y(),
-        title_scale,
+        metrics.text_scale,
         &title,
         game_content.width() as i32,
         palette.screen_fg,
@@ -157,47 +195,72 @@ fn render_playing<'tc>(
     } else {
         "WAITING FOR GAME"
     };
-    let game_line = format!("{}   {}   {}", source, meta.status.label(), family);
-    draw_scrolled_text(
+    let game_line = format!("{}  {}  {}", source, meta.status.label(), family);
+    menu_ui::draw_fit(
         canvas,
+        &palette,
         game_content.x(),
-        game_content.y() + title_scale * 10,
-        panel_body_scale(game_content, 2, 1),
+        game_content.y() + metrics.row_h,
+        metrics.small_scale,
         &game_line,
         game_content.width() as i32,
         palette.screen_dim,
     )?;
 
-    let save_content = draw_lcd_panel(canvas, save_panel, "TRAINER")?;
+    let save_content = menu_ui::draw_window(canvas, &palette, metrics, save_panel, "TRAINER")?;
     let trainer = meta.trainer_name.as_deref().unwrap_or("UNKNOWN");
     let player = meta
         .player_id
         .map(|id| format!("{:05}", id))
         .unwrap_or_else(|| "-----".to_string());
-    let save_scale = panel_body_scale(save_content, 4, frame.unit / 8);
-    draw_pair(canvas, save_content, 0, save_scale, "NAME", trainer, true)?;
-    draw_pair(canvas, save_content, 1, save_scale, "ID", &player, false)?;
-    draw_pair(
+    menu_ui::draw_pair(
         canvas,
+        &palette,
+        metrics,
+        save_content,
+        0,
+        "NAME",
+        trainer,
+        true,
+    )?;
+    menu_ui::draw_pair(
+        canvas,
+        &palette,
+        metrics,
+        save_content,
+        1,
+        "ID",
+        &player,
+        false,
+    )?;
+    menu_ui::draw_pair(
+        canvas,
+        &palette,
+        metrics,
         save_content,
         2,
-        save_scale,
         "STATE",
         meta.status.label(),
         false,
     )?;
-    draw_pair(
+    menu_ui::draw_pair(
         canvas,
+        &palette,
+        metrics,
         save_content,
         3,
-        save_scale,
         "PARTY",
         &format!("{}/6", meta.party_count()),
         false,
     )?;
 
-    let party_content = draw_lcd_panel(canvas, party_panel, "PARTY")?;
-    draw_party(canvas, frame, party_content, meta)?;
+    let party_content = menu_ui::draw_window(canvas, &palette, metrics, party_panel, "PARTY")?;
+    draw_party(canvas, metrics, party_content, meta)?;
+    if app.menu_view == MenuView::ExitConfirm {
+        render_exit_confirm(canvas, frame)?;
+    } else if app.action_menu_open {
+        render_action_menu(canvas, frame, app)?;
+    }
     Ok(())
 }
 
@@ -207,7 +270,7 @@ fn active_game_title(app: &App) -> String {
 
 fn draw_party(
     canvas: &mut Canvas<Window>,
-    frame: &PokedexFrame,
+    metrics: menu_ui::Metrics,
     area: Rect,
     meta: &SaveMetadata,
 ) -> Result<(), String> {
@@ -215,7 +278,7 @@ fn draw_party(
     let x = area.x();
     let y = area.y();
     let max_w = area.width() as i32;
-    let scale = panel_body_scale(area, 4, frame.unit / 10);
+    let scale = metrics.small_scale;
 
     if meta.party.is_empty() {
         let empty = if meta.status == SaveStatus::Loaded {
@@ -223,7 +286,16 @@ fn draw_party(
         } else {
             "LOAD SAVE TO INSPECT"
         };
-        draw_scrolled_text(canvas, x, y, scale, empty, max_w, palette.screen_fg)?;
+        menu_ui::draw_fit(
+            canvas,
+            &palette,
+            x,
+            y,
+            scale,
+            empty,
+            max_w,
+            palette.screen_fg,
+        )?;
         return Ok(());
     }
 
@@ -233,10 +305,11 @@ fn draw_party(
         let col = if cols == 2 { i % 2 } else { 0 };
         let row = if cols == 2 { i / 2 } else { i };
         let px = x + col as i32 * col_w;
-        let py = y + row as i32 * scale * 10;
+        let py = y + row as i32 * metrics.row_h;
         let text = format!("{} {}", member.slot, member.display_name());
-        draw_scrolled_text(
+        menu_ui::draw_fit(
             canvas,
+            &palette,
             px,
             py,
             scale,
@@ -248,97 +321,384 @@ fn draw_party(
     Ok(())
 }
 
-fn draw_lcd_panel(canvas: &mut Canvas<Window>, area: Rect, title: &str) -> Result<Rect, String> {
+fn render_party_view<'tc>(
+    canvas: &mut Canvas<Window>,
+    creator: &'tc TextureCreator<WindowContext>,
+    textures: &mut TextureCache<'tc>,
+    frame: &PokedexFrame,
+    app: &App,
+) -> Result<(), String> {
     let palette = theme::sdl::PALETTE;
-    let edge = 2;
-    let header_scale = ((area.height() as i32 / 46).max(1)).min(2);
-    let header_pad = (header_scale * 2).max(2);
-    let header_h = header_scale * 9 + header_pad * 2;
-    let content_pad = (header_scale * 3).max(4);
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, "POKEMON")?;
+    let body = menu_ui::draw_footer(canvas, &palette, metrics, content, "UP/DOWN  A/B BACK")?;
 
-    gfx::fill_rect(canvas, area, palette.screen_bg)?;
-    gfx::outline_rect(canvas, area, palette.screen_edge_dark)?;
-    gfx::outline_rect(canvas, inset(area, edge), palette.screen_edge)?;
-    for y in (area.y() + header_h + content_pad..area.y() + area.height() as i32 - content_pad)
-        .step_by((header_scale * 6).max(4) as usize)
-    {
-        gfx::line(
+    let meta = app.save_metadata();
+    if meta.party.is_empty() {
+        menu_ui::draw_fit(
             canvas,
-            area.x() + content_pad,
-            y,
-            area.x() + area.width() as i32 - content_pad,
-            y,
-            palette.screen_grid,
+            &palette,
+            body.x(),
+            body.y(),
+            metrics.text_scale,
+            "NO PARTY DATA — LOAD A SAVE",
+            body.width() as i32,
+            palette.screen_fg,
+        )?;
+        return Ok(());
+    }
+
+    let gap = metrics.gap;
+    let list_w = (body.width() as i32 * 44 / 100).max(metrics.text_scale * 36);
+    let list_area = Rect::new(body.x(), body.y(), list_w as u32, body.height());
+    let detail_area = Rect::new(
+        body.x() + list_w + gap,
+        body.y(),
+        (body.width() as i32 - list_w - gap).max(1) as u32,
+        body.height(),
+    );
+
+    let sel = app.party_sel.min(meta.party.len() - 1);
+    let labels: Vec<String> = meta
+        .party
+        .iter()
+        .map(|m| format!("{} {}", m.slot, m.display_name()))
+        .collect();
+    let rights: Vec<String> = meta
+        .party
+        .iter()
+        .map(|m| {
+            m.level
+                .map(|l| format!("L{}", l))
+                .unwrap_or_else(|| "--".into())
+        })
+        .collect();
+    let rows: Vec<ListRow<'_>> = labels
+        .iter()
+        .zip(rights.iter())
+        .map(|(l, r)| ListRow {
+            label: l,
+            right: Some(r),
+            dim: false,
+        })
+        .collect();
+    menu_ui::draw_list(canvas, &palette, metrics, list_area, &rows, sel)?;
+
+    render_party_detail(
+        canvas,
+        creator,
+        textures,
+        metrics,
+        detail_area,
+        &meta.party[sel],
+    )?;
+    Ok(())
+}
+
+fn render_party_detail<'tc>(
+    canvas: &mut Canvas<Window>,
+    creator: &'tc TextureCreator<WindowContext>,
+    textures: &mut TextureCache<'tc>,
+    metrics: menu_ui::Metrics,
+    area: Rect,
+    mon: &PartyMember,
+) -> Result<(), String> {
+    let palette = theme::sdl::PALETTE;
+    let side = (area.width() as i32).min(area.height() as i32 / 2).max(16);
+    let sprite_rect = Rect::new(
+        area.x() + (area.width() as i32 - side) / 2,
+        area.y(),
+        side as u32,
+        side as u32,
+    );
+    gfx::outline_rect(canvas, sprite_rect, palette.screen_dim)?;
+    let drawn = crate::pokemon_data::sprite_relpath(mon.dex)
+        .and_then(|rel| textures.load(creator, gfx::asset_path(&rel)).ok())
+        .map(|tex| {
+            gfx::draw_texture_top_square(canvas, tex, menu_ui::inset(sprite_rect, metrics.border))
+        })
+        .is_some();
+    if !drawn {
+        menu_ui::draw_fit(
+            canvas,
+            &palette,
+            sprite_rect.x() + side / 2 - metrics.text_scale * 3,
+            sprite_rect.y() + side / 2 - metrics.text_scale * 4,
+            metrics.text_scale,
+            "?",
+            side,
+            palette.screen_dim,
         )?;
     }
 
-    let header = Rect::new(
-        area.x() + edge,
-        area.y() + edge,
-        area.width().saturating_sub((edge * 2) as u32),
-        header_h as u32,
-    );
-    gfx::fill_rect(canvas, header, palette.screen_dim)?;
-    gfx::draw_text(
+    let x = area.x();
+    let w = area.width() as i32;
+    let mut y = sprite_rect.y() + sprite_rect.height() as i32 + metrics.gap;
+    let s = metrics.small_scale;
+
+    menu_ui::draw_fit(
         canvas,
-        header.x() + header_pad,
-        header.y() + header_pad,
-        header_scale,
-        title,
+        &palette,
+        x,
+        y,
+        metrics.text_scale,
+        mon.species_label(),
+        w,
         palette.light_yellow,
     )?;
-    let content_y = header.y() + header.height() as i32 + content_pad;
-    let content_bottom = area.y() + area.height() as i32 - content_pad;
-    Ok(Rect::new(
-        area.x() + content_pad,
-        content_y,
-        area.width().saturating_sub((content_pad * 2) as u32),
-        (content_bottom - content_y).max(1) as u32,
-    ))
+    y += metrics.row_h;
+
+    let lv = mon
+        .level
+        .map(|l| format!("LV {}", l))
+        .unwrap_or_else(|| "LV --".into());
+    let st = mon.status.unwrap_or("OK");
+    menu_ui::draw_fit(
+        canvas,
+        &palette,
+        x,
+        y,
+        s,
+        &format!("{}  {}", lv, st),
+        w,
+        palette.screen_fg,
+    )?;
+    y += metrics.row_h;
+
+    // HP digits + bar.
+    if let (Some(cur), Some(max)) = (mon.cur_hp, mon.max_hp) {
+        menu_ui::draw_fit(
+            canvas,
+            &palette,
+            x,
+            y,
+            s,
+            &format!("HP {}/{}", cur, max),
+            w,
+            palette.screen_fg,
+        )?;
+        y += metrics.row_h;
+        let bar = Rect::new(x, y, w.max(1) as u32, (s * 4).max(4) as u32);
+        gfx::outline_rect(canvas, bar, palette.screen_dim)?;
+        if max > 0 {
+            let ratio = (cur as f32 / max as f32).clamp(0.0, 1.0);
+            let fill_w = ((w - 2) as f32 * ratio) as i32;
+            let color = if ratio > 0.5 {
+                palette.light_green
+            } else if ratio > 0.2 {
+                palette.light_yellow
+            } else {
+                palette.light_red
+            };
+            if fill_w > 0 {
+                gfx::fill_rect(
+                    canvas,
+                    Rect::new(x + 1, y + 1, fill_w as u32, (s * 4).max(4) as u32 - 2),
+                    color,
+                )?;
+            }
+        }
+        y += (s * 4).max(4) + metrics.gap;
+    }
+
+    if let Some(item) = mon.held_item {
+        menu_ui::draw_fit(
+            canvas,
+            &palette,
+            x,
+            y,
+            s,
+            &format!("@ {}", crate::pokemon_data::item_name(item)),
+            w,
+            palette.screen_dim,
+        )?;
+        y += metrics.row_h;
+    }
+
+    for id in mon.moves.iter().take(4) {
+        menu_ui::draw_fit(
+            canvas,
+            &palette,
+            x,
+            y,
+            s,
+            crate::pokemon_data::move_name(*id),
+            w,
+            palette.screen_fg,
+        )?;
+        y += metrics.row_h;
+    }
+    Ok(())
 }
 
-fn panel_body_scale(area: Rect, rows: i32, max_scale: i32) -> i32 {
-    let vertical = ((area.height() as i32) / (rows.max(1) * 10)).max(1);
-    vertical.min(max_scale.max(1)).max(1)
-}
-
-fn draw_pair(
+fn render_placeholder_view(
     canvas: &mut Canvas<Window>,
-    area: Rect,
-    row: i32,
-    scale: i32,
-    label: &str,
-    value: &str,
-    scroll: bool,
+    frame: &PokedexFrame,
+    title: &str,
+    line1: &str,
+    line2: &str,
 ) -> Result<(), String> {
     let palette = theme::sdl::PALETTE;
-    let y = area.y() + row * scale * 10;
-    if y + scale * 7 > area.y() + area.height() as i32 {
-        return Ok(());
-    }
-    let label_w = scale * 42;
-    let value_x = area.x() + label_w + scale * 4;
-    let value_w = area.width() as i32 - label_w - scale * 4;
-    gfx::draw_text(canvas, area.x(), y, scale, label, palette.light_yellow)?;
-    if scroll {
-        draw_scrolled_text(canvas, value_x, y, scale, value, value_w, palette.screen_fg)
-    } else {
-        draw_fitted_text(canvas, value_x, y, scale, value, value_w, palette.screen_fg)
-    }
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, title)?;
+    let body = menu_ui::draw_footer(canvas, &palette, metrics, content, "B BACK")?;
+    menu_ui::draw_fit(
+        canvas,
+        &palette,
+        body.x(),
+        body.y(),
+        metrics.text_scale,
+        line1,
+        body.width() as i32,
+        palette.screen_fg,
+    )?;
+    menu_ui::draw_fit(
+        canvas,
+        &palette,
+        body.x(),
+        body.y() + metrics.row_h,
+        metrics.small_scale,
+        line2,
+        body.width() as i32,
+        palette.screen_dim,
+    )?;
+    Ok(())
 }
 
-fn draw_fitted_text(
+fn render_trainer_view(
     canvas: &mut Canvas<Window>,
-    x: i32,
-    y: i32,
-    scale: i32,
-    text: &str,
-    max_w: i32,
-    color: Color,
+    frame: &PokedexFrame,
+    app: &App,
 ) -> Result<(), String> {
-    let max_chars = (max_w / (scale.max(1) * 6)).max(1) as usize;
-    gfx::draw_text(canvas, x, y, scale, &clip(&clean(text), max_chars), color)?;
+    let palette = theme::sdl::PALETTE;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, "TRAINER")?;
+    let body = menu_ui::draw_footer(canvas, &palette, metrics, content, "B BACK")?;
+    let meta = app.save_metadata();
+    let player = meta
+        .player_id
+        .map(|id| format!("{:05}", id))
+        .unwrap_or_else(|| "-----".to_string());
+    let family = meta.family.as_ref().map(|f| f.label()).unwrap_or("UNKNOWN");
+    menu_ui::draw_pair(
+        canvas,
+        &palette,
+        metrics,
+        body,
+        0,
+        "NAME",
+        meta.trainer_name.as_deref().unwrap_or("UNKNOWN"),
+        true,
+    )?;
+    menu_ui::draw_pair(canvas, &palette, metrics, body, 1, "ID", &player, false)?;
+    menu_ui::draw_pair(canvas, &palette, metrics, body, 2, "GAME", family, false)?;
+    menu_ui::draw_pair(
+        canvas,
+        &palette,
+        metrics,
+        body,
+        3,
+        "STATE",
+        meta.status.label(),
+        false,
+    )?;
+    menu_ui::draw_pair(
+        canvas,
+        &palette,
+        metrics,
+        body,
+        4,
+        "PARTY",
+        &format!("{}/6", meta.party_count()),
+        false,
+    )?;
     Ok(())
+}
+
+fn render_options_view(canvas: &mut Canvas<Window>, frame: &PokedexFrame) -> Result<(), String> {
+    let palette = theme::sdl::PALETTE;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, "OPTIONS")?;
+    let body = menu_ui::draw_footer(canvas, &palette, metrics, content, "A SELECT  B BACK")?;
+    let rows = [ListRow {
+        label: "CHANGE LINK TARGET",
+        right: Some("A"),
+        dim: false,
+    }];
+    menu_ui::draw_list(canvas, &palette, metrics, body, &rows, 0)?;
+    Ok(())
+}
+
+fn render_exit_confirm(canvas: &mut Canvas<Window>, frame: &PokedexFrame) -> Result<(), String> {
+    let palette = theme::sdl::PALETTE;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let w = (screen.width() as i32 * 70 / 100).max(frame.unit * 8);
+    let h = (metrics.header_h + metrics.row_h * 2 + metrics.footer_h).max(frame.unit * 5);
+    let area = Rect::new(
+        screen.x() + (screen.width() as i32 - w) / 2,
+        screen.y() + (screen.height() as i32 - h) / 2,
+        w as u32,
+        h as u32,
+    );
+    let content = menu_ui::draw_window(canvas, &palette, metrics, area, "EXIT")?;
+    menu_ui::draw_footer(canvas, &palette, metrics, content, "A QUIT   B CANCEL")?;
+    menu_ui::draw_fit(
+        canvas,
+        &palette,
+        content.x(),
+        content.y(),
+        metrics.text_scale,
+        "QUIT POKEDEX?",
+        content.width() as i32,
+        palette.screen_fg,
+    )?;
+    Ok(())
+}
+
+fn render_action_menu(
+    canvas: &mut Canvas<Window>,
+    frame: &PokedexFrame,
+    app: &App,
+) -> Result<(), String> {
+    let palette = theme::sdl::PALETTE;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
+    let menu_w = (screen.width() as i32 * 56 / 100).max(frame.unit * 7);
+    let menu_h = (metrics.header_h
+        + metrics.row_h * ACTION_MENU_LABELS.len() as i32
+        + metrics.footer_h
+        + metrics.gap)
+        .min(screen.height() as i32 - metrics.gap * 2)
+        .max(metrics.header_h + metrics.row_h * 2);
+    let area = Rect::new(
+        screen.x() + screen.width() as i32 - menu_w - metrics.gap,
+        screen.y() + metrics.gap,
+        menu_w as u32,
+        menu_h as u32,
+    );
+    let content = menu_ui::draw_window(canvas, &palette, metrics, area, "MENU")?;
+    let list_area = menu_ui::draw_footer(canvas, &palette, metrics, content, "A OK  B/SEL BACK")?;
+    let rows: Vec<ListRow<'_>> = ACTION_MENU_LABELS
+        .iter()
+        .map(|label| ListRow {
+            label,
+            right: None,
+            dim: false,
+        })
+        .collect();
+    menu_ui::draw_list(
+        canvas,
+        &palette,
+        metrics,
+        list_area,
+        &rows,
+        app.action_menu_sel.min(rows.len().saturating_sub(1)),
+    )
 }
 
 fn draw_scrolled_text(
@@ -382,73 +742,58 @@ fn render_browser(
     app: &App,
 ) -> Result<(), String> {
     let palette = theme::sdl::PALETTE;
-    // Rows are clipped to 36 chars; keep that width inside the screen.
-    let row_max = frame.screen_inner.width() as i32 - frame.unit * 2;
-    let scale = (frame.unit / 10).max(1).min((row_max / (36 * 6)).max(1));
-    let mut y = frame.screen_inner.y() + frame.unit;
-    let x = frame.screen_inner.x() + frame.unit;
+    let metrics = menu_ui::Metrics::from_frame(frame);
+    let screen = metrics.screen_area(frame);
     let title = match app.browser.as_ref().map(|b| b.kind) {
         Some(BrowseKind::Rom) => "ROM INDEX",
         Some(BrowseKind::Save) => "SAVE INDEX",
         None => "DATA INDEX",
     };
-    draw_screen_title(canvas, frame, title)?;
-    y += frame.unit;
+    let content = menu_ui::draw_window(canvas, &palette, metrics, screen, title)?;
     if let Some(browser) = app.browser.as_ref() {
-        draw_scrolled_text(
-            canvas,
-            x,
-            y,
-            scale,
-            &browser.cwd.display().to_string(),
-            row_max,
-            palette.screen_fg,
-        )?;
-        y += frame.unit;
-        let hud = format!(
-            "ENTRY {}/{}  A OPEN  B BACK",
+        let footer = format!(
+            "{}/{}  {}",
             (browser.sel + 1).min(browser.entries.len()),
-            browser.entries.len()
+            browser.entries.len(),
+            browser.cwd.display()
         );
-        gfx::draw_text(canvas, x, y, scale, &clip(&hud, 36), palette.light_yellow)?;
-        y += frame.unit;
-        let visible =
-            ((frame.screen_inner.height() as i32 - frame.unit * 3) / (scale * 9)).max(1) as usize;
-        let start = browser.sel.saturating_sub(visible.saturating_sub(1));
-        for (i, entry) in browser.entries.iter().enumerate().skip(start).take(visible) {
-            let selected = i == browser.sel;
-            let marker = if selected { ">" } else { " " };
-            let kind = if entry.is_dir { "BOX" } else { "PK" };
-            let line = format!("{}{} {}", marker, kind, clean(&entry.name));
-            if selected {
-                gfx::fill_rect(
-                    canvas,
-                    Rect::new(
-                        x - scale,
-                        y - scale,
-                        frame
-                            .screen_inner
-                            .width()
-                            .saturating_sub((frame.unit * 2) as u32),
-                        (9 * scale) as u32,
-                    ),
-                    palette.light_yellow,
-                )?;
-                draw_scrolled_text(canvas, x, y, scale, &line, row_max, palette.screen_bg)?;
-            } else {
-                draw_fitted_text(canvas, x, y, scale, &line, row_max, palette.screen_fg)?;
-            }
-            y += scale * 9;
-        }
+        let list_area = menu_ui::draw_footer(canvas, &palette, metrics, content, &footer)?;
+        let labels: Vec<String> = browser
+            .entries
+            .iter()
+            .map(|entry| menu_ui::clean(&entry.name))
+            .collect();
+        let kinds: Vec<&'static str> = browser
+            .entries
+            .iter()
+            .map(|entry| if entry.is_dir { "BOX" } else { "PK" })
+            .collect();
+        let rows: Vec<ListRow<'_>> = labels
+            .iter()
+            .zip(kinds.iter())
+            .map(|(label, kind)| ListRow {
+                label,
+                right: Some(*kind),
+                dim: false,
+            })
+            .collect();
+        menu_ui::draw_list(
+            canvas,
+            &palette,
+            metrics,
+            list_area,
+            &rows,
+            browser.sel.min(rows.len().saturating_sub(1)),
+        )?;
         if browser.entries.is_empty() {
-            gfx::draw_text(canvas, x, y, scale, "NO MATCHING FILES", palette.screen_fg)?;
-            y += frame.unit;
-            gfx::draw_text(
+            menu_ui::draw_fit(
                 canvas,
-                x,
-                y,
-                scale,
-                "B GOES UP A DIRECTORY",
+                &palette,
+                list_area.x(),
+                list_area.y() + metrics.row_h,
+                metrics.text_scale,
+                "B UP  SELECT PLAY",
+                list_area.width() as i32,
                 palette.screen_fg,
             )?;
         }
@@ -488,63 +833,8 @@ fn render_status(
     Ok(())
 }
 
-fn draw_screen_title(
-    canvas: &mut Canvas<Window>,
-    frame: &PokedexFrame,
-    text: &str,
-) -> Result<(), String> {
-    let palette = theme::sdl::PALETTE;
-    let x = frame.screen_inner.x() + frame.unit;
-    let y = frame.screen_inner.y() + frame.unit / 2;
-    let max_w = frame.screen_inner.width() as i32 - frame.unit * 2;
-    let scale = gfx::fit_scale(text, (frame.unit / 9).max(1), max_w);
-    gfx::draw_text(canvas, x, y, scale, text, palette.light_yellow)?;
-    gfx::line(
-        canvas,
-        x,
-        y + scale * 9,
-        x + max_w,
-        y + scale * 9,
-        palette.screen_dim,
-    )?;
-    Ok(())
-}
-
-fn inset(rect: Rect, by: i32) -> Rect {
-    Rect::new(
-        rect.x() + by,
-        rect.y() + by,
-        rect.width().saturating_sub((by * 2) as u32),
-        rect.height().saturating_sub((by * 2) as u32),
-    )
-}
-
-fn draw_line(
-    canvas: &mut Canvas<Window>,
-    frame: &PokedexFrame,
-    y: i32,
-    text: &str,
-) -> Result<(), String> {
-    let palette = theme::sdl::PALETTE;
-    let max_w = frame.screen_inner.width() as i32 - frame.unit * 2;
-    let scale = gfx::fit_scale(text, (frame.unit / 8).max(1), max_w);
-    gfx::draw_text(
-        canvas,
-        frame.screen_inner.x() + frame.unit,
-        y,
-        scale,
-        text,
-        palette.screen_fg,
-    )?;
-    Ok(())
-}
-
 fn clean(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii() { c } else { ' ' })
         .collect()
-}
-
-fn clip(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
 }

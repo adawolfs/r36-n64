@@ -12,7 +12,10 @@ mod config;
 mod gfx;
 mod input_map;
 mod input_state;
+mod menu_ui;
 mod net;
+#[allow(dead_code)]
+mod pokemon_data;
 mod save_metadata;
 mod sdl_input;
 mod theme;

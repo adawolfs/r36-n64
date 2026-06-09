@@ -1,7 +1,9 @@
 #!/bin/bash
 # ArkOS Ports launcher for the espN64 SDL2 Pokédex.
-# Place this at /roms/ports/Pokedex.sh and the binary + art at
-# /roms/ports/r36s_input_demo/ (pokedex, red.png, blue.png, yellow.png).
+# Place this at /roms/ports/Pokedex.sh and, under /roms/ports/r36s_input_demo/:
+#   - pokedex                (the binary)
+#   - red.png blue.png yellow.png   (cartridge art)
+#   - assets/pokemon/<dex>.png      (Pokemon front sprites, shipped beside the binary)
 
 DIR="/roms/ports/r36s_input_demo"
 cd "$DIR" || exit 1

@@ -17,8 +17,13 @@ mod gfx;
 mod input_map;
 #[path = "../input_state.rs"]
 mod input_state;
+#[path = "../menu_ui.rs"]
+mod menu_ui;
 #[path = "../net.rs"]
 mod net;
+#[allow(dead_code)]
+#[path = "../pokemon_data.rs"]
+mod pokemon_data;
 #[path = "../save_metadata.rs"]
 mod save_metadata;
 #[allow(dead_code)]

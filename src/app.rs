@@ -29,6 +29,56 @@ const SAVE_SETTLE_MS: u64 = 1500;
 const REPEAT_DELAY_MS: u64 = 350;
 /// Then fire a repeat this often while the button stays held.
 const REPEAT_RATE_MS: u64 = 60;
+const BTN_B: usize = 0;
+const BTN_A: usize = 1;
+const BTN_UP: usize = 8;
+const BTN_DOWN: usize = 9;
+
+pub const ACTION_MENU_LABELS: [&str; 8] = [
+    "POKEMON",
+    "BOXES",
+    "ITEM",
+    "TRAINER",
+    "LOAD ROM",
+    "LOAD SAVE",
+    "OPTIONS",
+    "EXIT",
+];
+
+#[derive(Clone, Copy)]
+enum ActionMenuItem {
+    Party,
+    Boxes,
+    Item,
+    Trainer,
+    Rom,
+    Save,
+    Options,
+    Exit,
+}
+
+const ACTION_MENU_ITEMS: [ActionMenuItem; 8] = [
+    ActionMenuItem::Party,
+    ActionMenuItem::Boxes,
+    ActionMenuItem::Item,
+    ActionMenuItem::Trainer,
+    ActionMenuItem::Rom,
+    ActionMenuItem::Save,
+    ActionMenuItem::Options,
+    ActionMenuItem::Exit,
+];
+
+/// A full-screen Pokemon submenu opened from the main menu.
+#[derive(Clone, Copy, PartialEq)]
+pub enum MenuView {
+    None,
+    Party,
+    Boxes,
+    Item,
+    Trainer,
+    Options,
+    ExitConfirm,
+}
 
 #[derive(PartialEq)]
 pub enum Screen {
@@ -70,6 +120,11 @@ pub struct App {
     pub octet_sel: usize,
     pub status: String,
     pub menu_mode: bool,
+    pub action_menu_open: bool,
+    pub action_menu_sel: usize,
+    /// Active full-screen Pokemon submenu (None = main play screen / overlay menu).
+    pub menu_view: MenuView,
+    pub party_sel: usize,
     pub browser: Option<Browser>,
     conn: Option<Connection>,
     mapper: InputMapper,
@@ -111,6 +166,10 @@ impl App {
             octet_sel: 0,
             status: "Enter the espN64 address, then press A".to_string(),
             menu_mode: false,
+            action_menu_open: false,
+            action_menu_sel: 0,
+            menu_view: MenuView::None,
+            party_sel: 0,
             browser: None,
             conn: None,
             mapper: InputMapper::new(),
@@ -255,25 +314,36 @@ impl App {
     }
 
     fn update_playing(&mut self, state: &JoystickState, edges: &[bool; 32]) -> Signal {
-        let menu_held = state.buttons[BTN_SELECT];
+        let select_held = state.buttons[BTN_SELECT];
+        let chord_held = state.buttons[BTN_X] || state.buttons[BTN_Y] || state.buttons[BTN_START];
 
-        // Entering menu mode: release everything so no input is left stuck.
-        if menu_held && !self.menu_mode {
-            self.menu_mode = true;
-            let releases = self.mapper.release_all();
-            self.send_events(releases);
-        } else if !menu_held && self.menu_mode {
-            self.menu_mode = false;
-        }
-
-        if self.menu_mode {
-            // SELECT + X → browse ROMs, SELECT + Y → browse saves.
-            if edges[BTN_X] {
-                self.open_browser(BrowseKind::Rom);
-            } else if edges[BTN_Y] {
-                self.open_browser(BrowseKind::Save);
+        if self.menu_view != MenuView::None {
+            self.enter_menu_mode();
+            if let Signal::Quit = self.update_menu_view(edges) {
+                return Signal::Quit;
+            }
+        } else if select_held && edges[BTN_X] {
+            self.enter_menu_mode();
+            self.action_menu_open = false;
+            self.open_browser(BrowseKind::Rom);
+        } else if select_held && edges[BTN_Y] {
+            self.enter_menu_mode();
+            self.action_menu_open = false;
+            self.open_browser(BrowseKind::Save);
+        } else if self.action_menu_open {
+            self.enter_menu_mode();
+            self.update_action_menu(edges);
+        } else if select_held {
+            self.enter_menu_mode();
+            if edges[BTN_SELECT] && !chord_held {
+                self.action_menu_open = true;
+                self.action_menu_sel = self.action_menu_sel.min(ACTION_MENU_LABELS.len() - 1);
+                self.status = "Menu open".to_string();
             }
         } else {
+            if self.menu_mode {
+                self.menu_mode = false;
+            }
             let events = self.mapper.diff(state);
             self.send_events(events);
         }
@@ -324,6 +394,131 @@ impl App {
             self.sync_save(title);
         }
         Signal::None
+    }
+
+    fn enter_menu_mode(&mut self) {
+        if !self.menu_mode {
+            self.menu_mode = true;
+            let releases = self.mapper.release_all();
+            self.send_events(releases);
+        }
+    }
+
+    fn update_action_menu(&mut self, edges: &[bool; 32]) {
+        if edges[BTN_SELECT] || edges[BTN_B] {
+            self.close_action_menu("Back to play");
+            return;
+        }
+        if edges[BTN_UP] {
+            self.action_menu_sel = if self.action_menu_sel == 0 {
+                ACTION_MENU_LABELS.len() - 1
+            } else {
+                self.action_menu_sel - 1
+            };
+        }
+        if edges[BTN_DOWN] {
+            self.action_menu_sel = (self.action_menu_sel + 1) % ACTION_MENU_LABELS.len();
+        }
+        if edges[BTN_A] {
+            self.activate_action_menu();
+        }
+    }
+
+    /// Handles input for the active full-screen submenu. Returns `Signal::Quit` only
+    /// when EXIT is confirmed.
+    fn update_menu_view(&mut self, edges: &[bool; 32]) -> Signal {
+        // EXIT confirmation: A quits, B cancels back to the menu.
+        if self.menu_view == MenuView::ExitConfirm {
+            if edges[BTN_A] {
+                return Signal::Quit;
+            }
+            if edges[BTN_B] || edges[BTN_SELECT] {
+                self.return_to_menu();
+            }
+            return Signal::None;
+        }
+
+        // All other views: B/SELECT returns to the main menu.
+        if edges[BTN_B] || edges[BTN_SELECT] {
+            self.return_to_menu();
+            return Signal::None;
+        }
+
+        // Party view scrolls the selected member.
+        if self.menu_view == MenuView::Party {
+            let n = self.save_metadata.party.len();
+            if n > 0 {
+                if edges[BTN_UP] {
+                    self.party_sel = if self.party_sel == 0 {
+                        n - 1
+                    } else {
+                        self.party_sel - 1
+                    };
+                }
+                if edges[BTN_DOWN] {
+                    self.party_sel = (self.party_sel + 1) % n;
+                }
+            }
+        }
+
+        // Options: A re-opens the link-target screen.
+        if self.menu_view == MenuView::Options && edges[BTN_A] {
+            self.menu_view = MenuView::None;
+            self.browser = None;
+            if let Some(conn) = self.conn.as_mut() {
+                conn.close();
+            }
+            self.conn = None;
+            self.mapper = InputMapper::new();
+            self.screen = Screen::AddressEntry;
+            self.status = "Edit link target, then press A".to_string();
+        }
+        Signal::None
+    }
+
+    /// Closes any submenu and reopens the main menu overlay.
+    fn return_to_menu(&mut self) {
+        self.menu_view = MenuView::None;
+        self.action_menu_open = true;
+        self.status = "Menu open".to_string();
+    }
+
+    fn activate_action_menu(&mut self) {
+        self.action_menu_open = false;
+        match ACTION_MENU_ITEMS[self.action_menu_sel] {
+            ActionMenuItem::Party => {
+                self.party_sel = 0;
+                self.menu_view = MenuView::Party;
+                self.status = "Party".to_string();
+            }
+            ActionMenuItem::Boxes => {
+                self.menu_view = MenuView::Boxes;
+                self.status = "Boxes".to_string();
+            }
+            ActionMenuItem::Item => {
+                self.menu_view = MenuView::Item;
+                self.status = "Items".to_string();
+            }
+            ActionMenuItem::Trainer => {
+                self.menu_view = MenuView::Trainer;
+                self.status = "Trainer".to_string();
+            }
+            ActionMenuItem::Rom => self.open_browser(BrowseKind::Rom),
+            ActionMenuItem::Save => self.open_browser(BrowseKind::Save),
+            ActionMenuItem::Options => {
+                self.menu_view = MenuView::Options;
+                self.status = "Options".to_string();
+            }
+            ActionMenuItem::Exit => {
+                self.menu_view = MenuView::ExitConfirm;
+                self.status = "Exit?".to_string();
+            }
+        }
+    }
+
+    fn close_action_menu(&mut self, status: &str) {
+        self.action_menu_open = false;
+        self.status = status.to_string();
     }
 
     /// Downloads the current save and writes two copies under `/roms/gb/n64`:
@@ -411,6 +606,7 @@ impl App {
         browser.refresh();
         self.browser = Some(browser);
         self.menu_mode = false;
+        self.action_menu_open = false;
         self.screen = Screen::Browser;
         self.status = match kind {
             BrowseKind::Rom => "Pick a ROM (.gb/.gbc) — A select, B up, SELECT back",
